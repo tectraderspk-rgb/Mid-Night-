@@ -27,7 +27,7 @@ const TOKEN = process.env.TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const PANEL_CHANNEL_ID = "1525147897744720033";
 const STAFF_ROLE_ID = "1525147649723072663";
-const VERIFIED_ROLE_ID = "YOUR_VERIFIED_ROLE_ID_HERE"; // ← Yahan Verified Role ID daal do
+const VERIFIED_ROLE_ID = "1359231814547275966"; // ← Yahan Verified Role ID daal do
 
 const WELCOME_CHANNEL_ID = process.env.WELCOME_CHANNEL;
 const GOODBYE_CHANNEL_ID = process.env.GOODBYE_CHANNEL;
@@ -135,8 +135,14 @@ const commands = [
     new SlashCommandBuilder().setName("msg").setDescription("Send formatted embed message").addStringOption(o => o.setName("channel_id").setDescription("Channel ID").setRequired(true)),
     new SlashCommandBuilder().setName("serverinfo").setDescription("Shows server information"),
     new SlashCommandBuilder().setName("memberinfo").setDescription("Shows member information").addUserOption(o => o.setName("user").setDescription("User").setRequired(false)),
-    // Updated Commands
-    new SlashCommandBuilder().setName("verification").setDescription("Send verification panel"),
+    // New Role Commands
+    new SlashCommandBuilder().setName("giverole").setDescription("Give role to user or all")
+        .addStringOption(o => o.setName("roleid").setDescription("Role ID").setRequired(true))
+        .addStringOption(o => o.setName("target").setDescription("all or user mention/ID").setRequired(true)),
+    new SlashCommandBuilder().setName("removerole").setDescription("Remove role from user or all")
+        .addStringOption(o => o.setName("roleid").setDescription("Role ID").setRequired(true))
+        .addStringOption(o => o.setName("target").setDescription("all or user mention/ID").setRequired(true)),
+    // Giveaway
     new SlashCommandBuilder().setName("giveaway").setDescription("Start a giveaway")
         .addStringOption(o => o.setName("prize").setDescription("Prize for giveaway").setRequired(true))
         .addStringOption(o => o.setName("duration").setDescription("Duration (e.g. 1m, 2h, 1d)").setRequired(true))
@@ -163,12 +169,12 @@ client.on("interactionCreate", async (interaction) => {
             if (cmd === "ticketpanel") {
                 if (interaction.channelId !== PANEL_CHANNEL_ID)
                     return interaction.reply({ content: "Wrong channel ♻️", flags: MessageFlags.Ephemeral });
-                
+               
                 const embed = new EmbedBuilder()
                     .setTitle("MIDNIGHT SOCIETY")
                     .setColor(0x2b2d31)
                     .setDescription("👋 **Welcome to MIDNIGHT SOCIETY Support!**\nPlease select the appropriate ticket category below. 🎫\n\n📌 **Before opening a ticket:**\n• ✅ Make sure your issue has not already been resolved.\n• 🚫 Do not open multiple tickets for the same issue.\n• 📝 Provide clear and complete details.\n• ⏳ Be patient while waiting for support.");
-                
+               
                 const select = new StringSelectMenuBuilder()
                     .setCustomId("ticket_select")
                     .setPlaceholder("🎟️ Select ticket type")
@@ -176,53 +182,32 @@ client.on("interactionCreate", async (interaction) => {
                         { label: "🌐 Other", value: "other" },
                         { label: "🏆 Team Registration", value: "teamreg" }
                     );
-                
+               
                 return interaction.reply({
                     embeds: [embed],
                     components: [new ActionRowBuilder().addComponents(select)]
                 });
             }
 
-            // === Verification (Reaction based) ===
-            if (cmd === "verification") {
-                if (!interaction.member.permissions.has(PermissionsBitField.Flags.Administrator))
-                    return interaction.reply({ content: "No Permission!", flags: MessageFlags.Ephemeral });
-
-                const embed = new EmbedBuilder()
-                    .setTitle("🔐 Verification Required")
-                    .setColor(0x2b2d31)
-                    .setDescription("**Welcome to Midnight Society!**\n\nVerify yourself by reacting with ✅ below.")
-                    .setFooter({ text: "React to get Verified Role" });
-
-                const msg = await interaction.channel.send({ embeds: [embed] });
-                await msg.react("✅");
-                return interaction.reply({ content: "✅ Verification panel sent!", flags: MessageFlags.Ephemeral });
-            }
-
             // === Giveaway ===
             if (cmd === "giveaway") {
                 if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageGuild))
                     return interaction.reply({ content: "No Permission!", flags: MessageFlags.Ephemeral });
-
                 const prize = interaction.options.getString("prize");
                 const durationStr = interaction.options.getString("duration");
                 const winnersCount = interaction.options.getInteger("winners");
-
                 const durationMs = parseDuration(durationStr);
                 if (!durationMs) {
                     return interaction.reply({ content: "❌ Invalid duration format! Use: 1m, 2h, 1d etc.", flags: MessageFlags.Ephemeral });
                 }
-
                 const embed = new EmbedBuilder()
                     .setTitle("🎉 **GIVEAWAY** 🎉")
                     .setColor("#00FF00")
                     .setDescription(`**Prize:** ${prize}\n**Winners:** ${winnersCount}\n**Ends in:** ${durationStr}`)
                     .setFooter({ text: `Hosted by ${interaction.user.tag}` })
                     .setTimestamp();
-
                 const msg = await interaction.channel.send({ embeds: [embed] });
                 await msg.react("🎉");
-
                 const giveawayData = {
                     messageId: msg.id,
                     channelId: interaction.channel.id,
@@ -230,14 +215,70 @@ client.on("interactionCreate", async (interaction) => {
                     winners: winnersCount,
                     endTime: Date.now() + durationMs,
                 };
-
                 activeGiveaways.set(msg.id, giveawayData);
                 setTimeout(() => endGiveaway(msg.id), durationMs);
-
                 return interaction.reply({ content: "✅ Giveaway started!", flags: MessageFlags.Ephemeral });
             }
 
-            // Moderation commands
+            // === New: Give Role ===
+            if (cmd === "giverole") {
+                if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageRoles))
+                    return interaction.reply({ content: "No Permission!", flags: MessageFlags.Ephemeral });
+
+                const roleId = interaction.options.getString("roleid");
+                const target = interaction.options.getString("target");
+                const role = interaction.guild.roles.cache.get(roleId);
+
+                if (!role) return interaction.reply({ content: "❌ Invalid Role ID!", flags: MessageFlags.Ephemeral });
+
+                if (target.toLowerCase() === "all") {
+                    const members = await interaction.guild.members.fetch();
+                    let count = 0;
+                    for (const member of members.values()) {
+                        if (!member.roles.cache.has(role.id)) {
+                            await member.roles.add(role).catch(() => {});
+                            count++;
+                        }
+                    }
+                    return interaction.reply(`✅ Added role to **${count}** members.`);
+                } else {
+                    const member = interaction.options.getMember("target") || await interaction.guild.members.fetch(target).catch(() => null);
+                    if (!member) return interaction.reply({ content: "❌ User not found!", flags: MessageFlags.Ephemeral });
+                    await member.roles.add(role);
+                    return interaction.reply(`✅ Role given to ${member.user.tag}`);
+                }
+            }
+
+            // === New: Remove Role ===
+            if (cmd === "removerole") {
+                if (!interaction.member.permissions.has(PermissionsBitField.Flags.ManageRoles))
+                    return interaction.reply({ content: "No Permission!", flags: MessageFlags.Ephemeral });
+
+                const roleId = interaction.options.getString("roleid");
+                const target = interaction.options.getString("target");
+                const role = interaction.guild.roles.cache.get(roleId);
+
+                if (!role) return interaction.reply({ content: "❌ Invalid Role ID!", flags: MessageFlags.Ephemeral });
+
+                if (target.toLowerCase() === "all") {
+                    const members = await interaction.guild.members.fetch();
+                    let count = 0;
+                    for (const member of members.values()) {
+                        if (member.roles.cache.has(role.id)) {
+                            await member.roles.remove(role).catch(() => {});
+                            count++;
+                        }
+                    }
+                    return interaction.reply(`✅ Removed role from **${count}** members.`);
+                } else {
+                    const member = interaction.options.getMember("target") || await interaction.guild.members.fetch(target).catch(() => null);
+                    if (!member) return interaction.reply({ content: "❌ User not found!", flags: MessageFlags.Ephemeral });
+                    await member.roles.remove(role);
+                    return interaction.reply(`✅ Role removed from ${member.user.tag}`);
+                }
+            }
+
+            // Moderation commands (same)
             if (cmd === "kick") {
                 if (!interaction.member.permissions.has(PermissionsBitField.Flags.KickMembers))
                     return interaction.reply({ content: "No Permission!", flags: MessageFlags.Ephemeral });
@@ -371,7 +412,7 @@ client.on("interactionCreate", async (interaction) => {
 
             await interaction.deferReply({ flags: MessageFlags.Ephemeral });
             const type = interaction.customId.replace("modal_", "");
-            
+           
             if (await hasOpenTicket(interaction.guild, interaction.user.id, type)) {
                 return interaction.editReply({ content: "❌ You already have an open ticket for this category!" });
             }
@@ -432,7 +473,6 @@ client.on("interactionCreate", async (interaction) => {
         if (interaction.isStringSelectMenu() && interaction.customId === "ticket_select") {
             const type = interaction.values[0];
             const modal = new ModalBuilder().setCustomId(`modal_${type}`).setTitle(`${EMOJIS[type]} ${type.toUpperCase()} FORM`);
-
             if (type === "teamreg") {
                 modal.addComponents(
                     new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId("team_name").setLabel("Team Name").setStyle(TextInputStyle.Short).setRequired(true)),
@@ -563,21 +603,9 @@ async function endGiveaway(messageId) {
     activeGiveaways.delete(messageId);
 }
 
-// Verification Reaction Handler
-client.on(Events.MessageReactionAdd, async (reaction, user) => {
-    if (user.bot) return;
-    if (reaction.emoji.name === "✅") {
-        const member = await reaction.message.guild.members.fetch(user.id).catch(() => null);
-        if (member && !member.roles.cache.has(VERIFIED_ROLE_ID)) {
-            await member.roles.add(VERIFIED_ROLE_ID).catch(() => {});
-        }
-    }
-});
-
 // ================= AUTO MESSAGE & ANTI-PING =================
 client.on(Events.MessageCreate, async (message) => {
     if (message.author.bot) return;
-
     if (message.content.toLowerCase() === "!automsg") {
         const autoEmbed = new EmbedBuilder()
             .setTitle("Welcome to Midnight Society")
@@ -608,8 +636,12 @@ client.on(Events.MessageCreate, async (message) => {
     }
 });
 
-// ================= WELCOME / GOODBYE =================
+// ================= WELCOME / GOODBYE + AUTO ROLE =================
 client.on(Events.GuildMemberAdd, async (member) => {
+    if (VERIFIED_ROLE_ID) {
+        await member.roles.add(VERIFIED_ROLE_ID).catch(() => {});
+    }
+
     if (WELCOME_CHANNEL_ID) {
         const channel = member.guild.channels.cache.get(WELCOME_CHANNEL_ID);
         if (channel) {
@@ -641,4 +673,4 @@ client.on(Events.GuildMemberUpdate, async (oldMember, newMember) => {
     const newRoles = newMember.roles.cache;
 });
 
-console.log("Bot is ready with Updated Verification & Giveaway!");
+console.log("Bot is ready with Auto Role + Give/Remove Role Commands!");
